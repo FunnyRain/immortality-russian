@@ -39,6 +39,12 @@ namespace ImmortalityRussianSetup
             else Dispatcher.Invoke(action);
         }
 
+        public void StartAutoInstall(string path)
+        {
+            PathBox.Text = path;
+            Dispatcher.BeginInvoke(new Action(() => InstallButton_Click(null, null)));
+        }
+
         private void UpdateUiState()
         {
             var path = CurrentPath;
@@ -149,12 +155,15 @@ namespace ImmortalityRussianSetup
                 });
             });
 
+            bool installVoice = VoiceCheck.IsChecked == true;
+            bool setLanguage = LanguageCheck.IsChecked == true;
+
             try
             {
                 await Task.Run(() => InstallerEngine.Install(
                     path,
-                    VoiceCheck.IsChecked == true,
-                    LanguageCheck.IsChecked == true,
+                    installVoice,
+                    setLanguage,
                     progress));
 
                 RunOnUi(() =>
@@ -168,6 +177,13 @@ namespace ImmortalityRussianSetup
             }
             catch (Exception ex)
             {
+                try
+                {
+                    System.IO.File.WriteAllText(
+                        System.IO.Path.Combine(System.IO.Path.GetTempPath(), "IMMORTALITY_Setup_error.txt"),
+                        ex.ToString());
+                }
+                catch { }
                 RunOnUi(() =>
                 {
                     ProgressPanel.Visibility = Visibility.Collapsed;
@@ -261,28 +277,24 @@ namespace ImmortalityRussianSetup
             StatusText.Text = "Проверка обновлений...";
             StatusText.Foreground = Brush("#D4AF37");
 
+            // Итог проверки, который нужно показать после UpdateUiState() в finally.
+            string resultStatus = null;
+            string resultColor = null;
+
             try
             {
                 var info = await Task.Run(() => UpdateService.Check());
                 if (info.Error != null)
                 {
-                    RunOnUi(() =>
-                    {
-                        StatusText.Text = "Не удалось проверить обновления.";
-                        StatusText.Foreground = Brush("#E05A5A");
-                        MessageBox.Show("Не удалось проверить обновления:\n\n" + info.Error,
-                            "IMMORTALITY", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    });
+                    resultStatus = "Не удалось проверить обновления.";
+                    resultColor = "#E05A5A";
                     return;
                 }
 
                 if (!info.Available)
                 {
-                    RunOnUi(() =>
-                    {
-                        StatusText.Text = "У вас последняя версия.";
-                        StatusText.Foreground = Brush("#5FD38D");
-                    });
+                    resultStatus = "У вас последняя версия.";
+                    resultColor = "#5FD38D";
                     return;
                 }
 
@@ -290,7 +302,12 @@ namespace ImmortalityRussianSetup
                     $"Доступна новая версия {info.Version}.\n\nСкачать и запустить установщик обновления?",
                     "IMMORTALITY — обновление",
                     MessageBoxButton.YesNo, MessageBoxImage.Question);
-                if (answer != MessageBoxResult.Yes) return;
+                if (answer != MessageBoxResult.Yes)
+                {
+                    resultStatus = "Проверка обновлений завершена.";
+                    resultColor = "#9A9AA2";
+                    return;
+                }
 
                 ProgressPanel.Visibility = Visibility.Visible;
                 LaunchButton.Visibility = Visibility.Collapsed;
@@ -322,6 +339,8 @@ namespace ImmortalityRussianSetup
             }
             catch (Exception ex)
             {
+                resultStatus = "Ошибка обновления.";
+                resultColor = "#E05A5A";
                 RunOnUi(() =>
                 {
                     ProgressPanel.Visibility = Visibility.Collapsed;
@@ -335,6 +354,14 @@ namespace ImmortalityRussianSetup
             {
                 _busy = false;
                 if (IsLoaded) UpdateUiState();
+
+                // UpdateUiState() перезаписывает статус общим состоянием —
+                // возвращаем результат проверки обновлений, чтобы он не пропал.
+                if (resultStatus != null && IsLoaded)
+                {
+                    StatusText.Text = resultStatus;
+                    StatusText.Foreground = Brush(resultColor);
+                }
             }
         }
 

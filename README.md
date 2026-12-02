@@ -28,7 +28,7 @@
 
 ## Установка (рекомендуется)
 
-![Установщик](docs/installer_v3.png)
+![Установщик](docs/installer_v4.png)
 
 1. Скачайте **`IMMORTALITY_Russian_Setup.exe`** из [последнего релиза](../../releases/latest).
 2. Запустите файл. Если Windows покажет SmartScreen: **Подробнее → Выполнить в любом случае**.

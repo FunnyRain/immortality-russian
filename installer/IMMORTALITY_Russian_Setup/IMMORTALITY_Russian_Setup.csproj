@@ -6,7 +6,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>IMMORTALITY_Russian_Setup</AssemblyName>
     <RootNamespace>ImmortalityRussianSetup</RootNamespace>
-    <Version>1.2.1</Version>
+    <Version>1.2.2</Version>
     <ApplicationIcon>assets\icon.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Nullable>disable</Nullable>
