@@ -22,6 +22,8 @@ namespace ImmortalityRussianSetup
                 BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(280)));
             };
 
+            VersionText.Text = "Версия " + UpdateService.CurrentVersionText;
+
             var detected = InstallerEngine.DetectGamePath();
             if (!string.IsNullOrEmpty(detected))
                 PathBox.Text = detected;
@@ -30,6 +32,12 @@ namespace ImmortalityRussianSetup
         }
 
         private string CurrentPath => InstallerEngine.NormalizePath(PathBox.Text);
+
+        private void RunOnUi(Action action)
+        {
+            if (Dispatcher.CheckAccess()) action();
+            else Dispatcher.Invoke(action);
+        }
 
         private void UpdateUiState()
         {
@@ -41,6 +49,7 @@ namespace ImmortalityRussianSetup
             InstallButton.IsEnabled = valid && !running && !_busy;
             VoiceCheck.IsEnabled = valid && !_busy;
             LanguageCheck.IsEnabled = valid && !_busy;
+            UpdateButton.IsEnabled = !_busy;
             UninstallButton.Visibility = installed && !running && !_busy ? Visibility.Visible : Visibility.Collapsed;
             InstallButton.Content = installed ? "Переустановить" : "Установить";
 
@@ -133,8 +142,11 @@ namespace ImmortalityRussianSetup
 
             var progress = new Progress<InstallProgress>(p =>
             {
-                Progress.Value = p.Percent;
-                ProgressText.Text = p.Status;
+                RunOnUi(() =>
+                {
+                    Progress.Value = p.Percent;
+                    ProgressText.Text = p.Status;
+                });
             });
 
             try
@@ -145,24 +157,33 @@ namespace ImmortalityRussianSetup
                     LanguageCheck.IsChecked == true,
                     progress));
 
-                Progress.Value = 100;
-                ProgressText.Text = "Готово!";
-                StatusText.Text = "Перевод установлен. Можно запускать игру.";
-                StatusText.Foreground = Brush("#5FD38D");
-                LaunchButton.Visibility = Visibility.Visible;
+                RunOnUi(() =>
+                {
+                    Progress.Value = 100;
+                    ProgressText.Text = "Готово!";
+                    StatusText.Text = "Перевод установлен. Можно запускать игру.";
+                    StatusText.Foreground = Brush("#5FD38D");
+                    LaunchButton.Visibility = Visibility.Visible;
+                });
             }
             catch (Exception ex)
             {
-                ProgressPanel.Visibility = Visibility.Collapsed;
-                StatusText.Text = "Ошибка установки.";
-                StatusText.Foreground = Brush("#E05A5A");
-                MessageBox.Show(ex.Message, "IMMORTALITY — ошибка установки",
-                    MessageBoxButton.OK, MessageBoxImage.Error);
+                RunOnUi(() =>
+                {
+                    ProgressPanel.Visibility = Visibility.Collapsed;
+                    StatusText.Text = "Ошибка установки.";
+                    StatusText.Foreground = Brush("#E05A5A");
+                    MessageBox.Show(ex.Message, "IMMORTALITY — ошибка установки",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                });
             }
             finally
             {
-                _busy = false;
-                UpdateUiState();
+                RunOnUi(() =>
+                {
+                    _busy = false;
+                    UpdateUiState();
+                });
             }
         }
 
@@ -193,30 +214,127 @@ namespace ImmortalityRussianSetup
 
             var progress = new Progress<InstallProgress>(p =>
             {
-                Progress.Value = p.Percent;
-                ProgressText.Text = p.Status;
+                RunOnUi(() =>
+                {
+                    Progress.Value = p.Percent;
+                    ProgressText.Text = p.Status;
+                });
             });
 
             try
             {
                 await Task.Run(() => InstallerEngine.Uninstall(path, progress));
-                Progress.Value = 100;
-                ProgressText.Text = "Перевод удалён.";
-                StatusText.Text = "Оригинальные файлы восстановлены.";
-                StatusText.Foreground = Brush("#5FD38D");
+                RunOnUi(() =>
+                {
+                    Progress.Value = 100;
+                    ProgressText.Text = "Перевод удалён.";
+                    StatusText.Text = "Оригинальные файлы восстановлены.";
+                    StatusText.Foreground = Brush("#5FD38D");
+                });
             }
             catch (Exception ex)
             {
-                ProgressPanel.Visibility = Visibility.Collapsed;
-                StatusText.Text = "Ошибка удаления.";
-                StatusText.Foreground = Brush("#E05A5A");
-                MessageBox.Show(ex.Message, "IMMORTALITY — ошибка удаления",
-                    MessageBoxButton.OK, MessageBoxImage.Error);
+                RunOnUi(() =>
+                {
+                    ProgressPanel.Visibility = Visibility.Collapsed;
+                    StatusText.Text = "Ошибка удаления.";
+                    StatusText.Foreground = Brush("#E05A5A");
+                    MessageBox.Show(ex.Message, "IMMORTALITY — ошибка удаления",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                });
+            }
+            finally
+            {
+                RunOnUi(() =>
+                {
+                    _busy = false;
+                    UpdateUiState();
+                });
+            }
+        }
+
+        private async void UpdateButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_busy) return;
+            _busy = true;
+            UpdateUiState();
+            StatusText.Text = "Проверка обновлений...";
+            StatusText.Foreground = Brush("#D4AF37");
+
+            try
+            {
+                var info = await Task.Run(() => UpdateService.Check());
+                if (info.Error != null)
+                {
+                    RunOnUi(() =>
+                    {
+                        StatusText.Text = "Не удалось проверить обновления.";
+                        StatusText.Foreground = Brush("#E05A5A");
+                        MessageBox.Show("Не удалось проверить обновления:\n\n" + info.Error,
+                            "IMMORTALITY", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    });
+                    return;
+                }
+
+                if (!info.Available)
+                {
+                    RunOnUi(() =>
+                    {
+                        StatusText.Text = "У вас последняя версия.";
+                        StatusText.Foreground = Brush("#5FD38D");
+                    });
+                    return;
+                }
+
+                var answer = MessageBox.Show(
+                    $"Доступна новая версия {info.Version}.\n\nСкачать и запустить установщик обновления?",
+                    "IMMORTALITY — обновление",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question);
+                if (answer != MessageBoxResult.Yes) return;
+
+                ProgressPanel.Visibility = Visibility.Visible;
+                LaunchButton.Visibility = Visibility.Collapsed;
+                Progress.Value = 0;
+                ProgressText.Text = "Скачивание обновления...";
+
+                var progress = new Progress<int>(p =>
+                {
+                    RunOnUi(() =>
+                    {
+                        Progress.Value = p;
+                        ProgressText.Text = $"Скачивание обновления... {p}%";
+                    });
+                });
+
+                var path = await Task.Run(() => UpdateService.Download(info.DownloadUrl, progress));
+                RunOnUi(() =>
+                {
+                    Progress.Value = 100;
+                    ProgressText.Text = "Запуск установщика обновления...";
+                });
+
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = path,
+                    UseShellExecute = true
+                });
+                Close();
+            }
+            catch (Exception ex)
+            {
+                RunOnUi(() =>
+                {
+                    ProgressPanel.Visibility = Visibility.Collapsed;
+                    StatusText.Text = "Ошибка обновления.";
+                    StatusText.Foreground = Brush("#E05A5A");
+                    MessageBox.Show(ex.Message, "IMMORTALITY — ошибка обновления",
+                        MessageBoxButton.OK, MessageBoxImage.Error);
+                });
             }
             finally
             {
                 _busy = false;
-                UpdateUiState();
+                if (IsLoaded) UpdateUiState();
             }
         }
 
