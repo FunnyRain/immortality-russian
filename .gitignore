@@ -1,5 +1,7 @@
-﻿*.log
+*.log
 __pycache__/
 *.pyc
 voice_ogg/
-
+installer/**/payload.zip
+installer/**/bin/
+installer/**/obj/
