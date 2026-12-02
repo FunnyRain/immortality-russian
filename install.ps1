@@ -71,7 +71,7 @@ New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
 New-Item -ItemType Directory -Force -Path $voiceDir | Out-Null
 
 Write-Host 'Установка плагина озвучки...'
-Copy-Item -LiteralPath (Join-Path $modRoot 'plugin\ImmortalityRussianVoice.dll') -Destination $pluginDir -Force
+Copy-Item -Path (Join-Path $modRoot 'plugin\*.dll') -Destination $pluginDir -Force
 
 Write-Host 'Распаковка голосовых файлов...'
 $voiceZips = Get-ChildItem -LiteralPath (Join-Path $modRoot 'voice') -Filter '*.zip' -ErrorAction SilentlyContinue

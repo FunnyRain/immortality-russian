@@ -1,29 +1,32 @@
 ﻿using BepInEx;
 using BepInEx.Configuration;
+using FMOD;
+using FMODUnity;
 using HarmonyLib;
 using System;
-using System.Collections;
-using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEngine;
-using UnityEngine.Networking;
 
 namespace ImmortalityRussianVoice
 {
-    [BepInPlugin(Guid, "IMMORTALITY Russian Voice Over", "1.0.0")]
+    [BepInPlugin(Guid, "IMMORTALITY Russian Voice Over", "1.1.0")]
     public class VoiceOverPlugin : BaseUnityPlugin
     {
         public const string Guid = "ru.funnyrain.immortality.voice";
 
         internal static VoiceOverPlugin Instance;
 
-        private AudioSource _audio;
         private Harmony _harmony;
         private string _voiceDir;
-        private readonly Dictionary<string, AudioClip> _clips = new Dictionary<string, AudioClip>();
-        private readonly HashSet<string> _loading = new HashSet<string>();
         private string _lastKey;
         private System.Reflection.FieldInfo _dataField;
+        private int _calls;
+
+        private FMOD.Sound _sound;
+        private FMOD.Channel _channel;
+        private FMOD.Sound _oldSound;
+        private FMOD.Channel _oldChannel;
 
         internal static ConfigEntry<bool> Enabled;
         internal static ConfigEntry<float> Volume;
@@ -35,21 +38,17 @@ namespace ImmortalityRussianVoice
             Instance = this;
 
             Enabled = Config.Bind("General", "Enabled", true, "Включить русскую озвучку.");
-            Volume = Config.Bind("General", "Volume", 1.0f, new ConfigDescription("Громкость озвучки (0-1).", new AcceptableValueRange<float>(0f, 1f)));
+            Volume = Config.Bind("General", "Volume", 0.70f, new ConfigDescription("Громкость озвучки (0-1).", new AcceptableValueRange<float>(0f, 1f)));
             ToggleKey = Config.Bind("General", "ToggleKey", new KeyboardShortcut(KeyCode.F8), "Клавиша включения/выключения озвучки.");
             DebugLog = Config.Bind("General", "DebugLog", false, "Писать в лог, какая реплика озвучивается (для диагностики).");
-
-            _audio = gameObject.AddComponent<AudioSource>();
-            _audio.playOnAwake = false;
-            _audio.loop = false;
-            _audio.spatialBlend = 0f;
-            _audio.volume = Volume.Value;
 
             _voiceDir = Path.Combine(Paths.PluginPath, "ImmortalityRussianVoice", "voice");
             _dataField = AccessTools.Field(typeof(VideoSubtitleManager), "_data");
 
             _harmony = new Harmony(Guid);
             _harmony.PatchAll(typeof(VoiceOverPlugin).Assembly);
+            var patched = _harmony.GetPatchedMethods().Select(m => m.DeclaringType.Name + "." + m.Name).ToArray();
+            Logger.LogInfo("Harmony patched: " + string.Join(", ", patched));
 
             int count = 0;
             try
@@ -61,7 +60,11 @@ namespace ImmortalityRussianVoice
             {
                 Logger.LogWarning("Voice dir check failed: " + e.Message);
             }
-            Logger.LogInfo($"Russian voice over loaded. Voice files: {count}. Dir: {_voiceDir}");
+
+            bool fmodOk = false;
+            try { fmodOk = RuntimeManager.CoreSystem.handle != IntPtr.Zero; }
+            catch (Exception e) { Logger.LogWarning("FMOD check failed: " + e.Message); }
+            Logger.LogInfo($"Russian voice over loaded. Voice files: {count}. FMOD: {fmodOk}. Dir: {_voiceDir}");
         }
 
         private void Update()
@@ -72,12 +75,27 @@ namespace ImmortalityRussianVoice
                 if (!Enabled.Value) Stop();
                 Logger.LogInfo("Russian voice over: " + (Enabled.Value ? "ON" : "OFF"));
             }
-            if (_audio != null)
-                _audio.volume = Volume.Value;
+
+            if (_oldChannel.hasHandle())
+            {
+                try
+                {
+                    var res = _oldChannel.isPlaying(out bool oldPlaying);
+                    if (res != RESULT.OK || !oldPlaying)
+                    {
+                        _oldChannel.stop();
+                        _oldChannel.clearHandle();
+                        _oldSound.release();
+                        _oldSound.clearHandle();
+                    }
+                }
+                catch { }
+            }
         }
 
         private void OnDestroy()
         {
+            Stop();
             if (_harmony != null) _harmony.UnpatchSelf();
         }
 
@@ -89,7 +107,14 @@ namespace ImmortalityRussianVoice
 
             VideoData data;
             try { data = self._dataField != null ? (VideoData)self._dataField.GetValue(manager) : null; }
-            catch { return; }
+            catch (Exception e)
+            {
+                if (DebugLog.Value) self.Logger.LogWarning("OnTime data error: " + e.Message);
+                return;
+            }
+            if (DebugLog.Value && (self._calls < 10 || self._calls % 500 == 0))
+                self.Logger.LogInfo($"OnTime #{self._calls}: t={time:F2}, data={(data != null)}, titles={(data != null && data.Titles != null ? data.Titles.Count : -1)}, field={(self._dataField != null)}");
+            self._calls++;
             if (data == null || data.Titles == null) { self.Stop(); return; }
 
             SubtitleData current = null;
@@ -119,87 +144,124 @@ namespace ImmortalityRussianVoice
         internal static void Preload(VideoData data)
         {
             var self = Instance;
-            if (self == null || data == null || data.Titles == null) return;
+            if (self == null) return;
+            if (DebugLog.Value && data != null && data.Titles != null)
+                self.Logger.LogInfo($"Preload: {data.Titles.Count} subtitles");
             self.Stop();
             self._lastKey = null;
-            self._clips.Clear();
-            self._loading.Clear();
-            foreach (var s in data.Titles)
-            {
-                if (s == null || string.IsNullOrEmpty(s.Key)) continue;
-                if (!self._clips.ContainsKey(s.Key) && !self._loading.Contains(s.Key))
-                    self.StartCoroutine(self.LoadClip(s.Key));
-            }
         }
 
         private void Play(string key)
         {
-            Stop();
-            if (DebugLog.Value) Logger.LogInfo("Play: " + key);
-            AudioClip clip;
-            if (_clips.TryGetValue(key, out clip) && clip != null)
+            // Release the previous short tail, then let the current line fade
+            // out under the new one for 0.25s instead of cutting it abruptly.
+            StopOldTail();
+            bool playing = false;
+            try
             {
-                _audio.clip = clip;
-                _audio.Play();
-                return;
+                if (_channel.hasHandle()) _channel.isPlaying(out playing);
             }
-            if (!_loading.Contains(key) && File.Exists(Path.Combine(_voiceDir, key + ".ogg")))
-                StartCoroutine(LoadClip(key));
-        }
-
-        private IEnumerator LoadClip(string key)
-        {
-            if (_loading.Contains(key)) yield break;
-            _loading.Add(key);
+            catch { }
+            if (playing)
+            {
+                _oldChannel = _channel;
+                _oldSound = _sound;
+                _channel.clearHandle();
+                _sound.clearHandle();
+                try { _oldChannel.setVolume(Volume.Value * 0.20f); } catch { }
+            }
+            else
+            {
+                Stop();
+            }
 
             string path = Path.Combine(_voiceDir, key + ".ogg");
             if (!File.Exists(path))
             {
-                _loading.Remove(key);
-                yield break;
+                if (DebugLog.Value) Logger.LogInfo($"No voice file: {key}");
+                return;
             }
 
-            var req = UnityWebRequestMultimedia.GetAudioClip(new Uri(path).AbsoluteUri, AudioType.OGGVORBIS);
-            yield return req.SendWebRequest();
-
-            if (req.result == UnityWebRequest.Result.Success)
+            try
             {
-                var clip = DownloadHandlerAudioClip.GetContent(req);
-                if (clip != null)
+                FMOD.System system = RuntimeManager.CoreSystem;
+                if (system.handle == IntPtr.Zero)
                 {
-                    clip.name = key;
-                    _clips[key] = clip;
-                    if (_lastKey == key)
-                    {
-                        _audio.clip = clip;
-                        _audio.Play();
-                    }
+                    Logger.LogWarning("FMOD core system is not initialized");
+                    return;
+                }
+
+                var mode = MODE.DEFAULT | MODE._2D | MODE.CREATESTREAM;
+                var result = system.createSound(path, mode, out _sound);
+                if (result != RESULT.OK)
+                {
+                    Logger.LogWarning($"FMOD createSound failed for {key}: {result}");
+                    _sound.clearHandle();
+                    return;
+                }
+
+                system.getMasterChannelGroup(out var master);
+                result = system.playSound(_sound, master, false, out _channel);
+                if (result != RESULT.OK)
+                {
+                    Logger.LogWarning($"FMOD playSound failed for {key}: {result}");
+                    _sound.release();
+                    _sound.clearHandle();
+                    return;
+                }
+
+                _channel.setVolume(Volume.Value);
+                if (DebugLog.Value)
+                {
+                    _sound.getLength(out uint lengthMs, TIMEUNIT.MS);
+                    Logger.LogInfo($"Play FMOD: {key}, length={lengthMs / 1000f:F2}s");
                 }
             }
-            else
+            catch (Exception e)
             {
-                Logger.LogWarning($"Failed to load voice {key}: {req.error}");
+                Logger.LogWarning("Play error: " + e);
+                Stop();
             }
+        }
 
-            req.Dispose();
-            _loading.Remove(key);
-
-            if (_clips.Count > 200)
+        private void StopOldTail()
+        {
+            try
             {
-                // Keep memory bounded. The current video is normally < 100 lines.
-                var keep = new Dictionary<string, AudioClip>();
-                if (_lastKey != null && _clips.TryGetValue(_lastKey, out var current))
-                    keep[_lastKey] = current;
-                _clips.Clear();
-                foreach (var kv in keep) _clips[kv.Key] = kv.Value;
+                if (_oldChannel.hasHandle())
+                {
+                    _oldChannel.stop();
+                    _oldChannel.clearHandle();
+                }
+                if (_oldSound.hasHandle())
+                {
+                    _oldSound.release();
+                    _oldSound.clearHandle();
+                }
             }
+            catch { }
         }
 
         private void Stop()
         {
-            if (_audio == null) return;
-            _audio.Stop();
-            _audio.clip = null;
+            StopOldTail();
+            try
+            {
+                if (_channel.hasHandle())
+                {
+                    _channel.stop();
+                    _channel.clearHandle();
+                }
+                if (_sound.hasHandle())
+                {
+                    _sound.release();
+                    _sound.clearHandle();
+                }
+            }
+            catch (Exception e)
+            {
+                if (DebugLog.Value) Logger.LogWarning("Stop error: " + e.Message);
+            }
         }
     }
 
@@ -218,6 +280,21 @@ namespace ImmortalityRussianVoice
         private static void Postfix(VideoData data)
         {
             VoiceOverPlugin.Preload(data);
+        }
+    }
+
+    [HarmonyPatch(typeof(LanguageManager), nameof(LanguageManager.GetDate))]
+    internal static class GetDatePatch
+    {
+        private static bool Prefix(DateTime dt, ref string __result)
+        {
+            var current = LanguageManager.CurrentLoadedLanguage;
+            if (current != null && current.Language == SystemLanguage.Russian)
+            {
+                __result = dt.ToString("dd.MM.yyyy");
+                return false;
+            }
+            return true;
         }
     }
 }
