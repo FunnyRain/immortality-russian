@@ -1,15 +1,22 @@
 ﻿$ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$modRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$gameRoot = $modRoot
 
-if (-not (Test-Path (Join-Path $root 'Immortality.exe'))) {
+if (-not (Test-Path (Join-Path $gameRoot 'Immortality.exe'))) {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
     $dialog.Description = 'Выберите папку с игрой IMMORTALITY (где лежит Immortality.exe)'
     if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { exit 1 }
-    $root = $dialog.SelectedPath
+    $gameRoot = $dialog.SelectedPath
 }
 
-$data = Join-Path $root 'Immortality_Data'
+if (-not (Test-Path (Join-Path $gameRoot 'Immortality.exe'))) {
+    Write-Host 'В выбранной папке нет Immortality.exe.' -ForegroundColor Red
+    Read-Host 'Нажмите Enter, чтобы закрыть'
+    exit 1
+}
+
+$data = Join-Path $gameRoot 'Immortality_Data'
 $res = Join-Path $data 'resources.assets'
 $bak = Join-Path $data 'resources.assets.original'
 
@@ -28,7 +35,7 @@ if (Test-Path $bak) {
     Write-Host 'Восстановите файл через проверку целостности GOG/Steam.'
 }
 
-$pluginDir = Join-Path $root 'BepInEx\plugins\ImmortalityRussianVoice'
+$pluginDir = Join-Path $gameRoot 'BepInEx\plugins\ImmortalityRussianVoice'
 if (Test-Path $pluginDir) {
     Remove-Item -LiteralPath $pluginDir -Recurse -Force
     Write-Host 'Плагин озвучки удалён.'

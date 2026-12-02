@@ -1,5 +1,8 @@
-﻿$ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+﻿param([string]$GameDir = "")
+$ErrorActionPreference = 'Stop'
+$modRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+$gameRoot = $modRoot
+if ($GameDir -ne "") { $gameRoot = $GameDir }
 
 function Fail($message) {
     Write-Host ""
@@ -7,24 +10,24 @@ function Fail($message) {
     exit 1
 }
 
-if (-not (Test-Path (Join-Path $root 'Immortality.exe'))) {
+if (-not (Test-Path (Join-Path $gameRoot 'Immortality.exe'))) {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
     $dialog.Description = 'Выберите папку с игрой IMMORTALITY (где лежит Immortality.exe)'
     if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
         Fail 'Установка отменена.'
     }
-    $root = $dialog.SelectedPath
+    $gameRoot = $dialog.SelectedPath
 }
 
-if (-not (Test-Path (Join-Path $root 'Immortality.exe'))) {
+if (-not (Test-Path (Join-Path $gameRoot 'Immortality.exe'))) {
     Fail 'В выбранной папке нет Immortality.exe. Установка отменена.'
 }
 
-$data = Join-Path $root 'Immortality_Data'
+$data = Join-Path $gameRoot 'Immortality_Data'
 $res = Join-Path $data 'resources.assets'
 $bak = Join-Path $data 'resources.assets.original'
-$newRes = Join-Path $root 'files\resources.assets.russian'
+$newRes = Join-Path $modRoot 'files\resources.assets.russian'
 
 if (-not (Test-Path $res)) {
     Fail 'Не найден Immortality_Data\resources.assets. Проверьте папку игры.'
@@ -49,29 +52,29 @@ if (-not (Test-Path $bak)) {
 Write-Host 'Установка русского текста...'
 Copy-Item -LiteralPath $newRes -Destination $res -Force
 
-$bepInEx = Join-Path $root 'BepInEx'
-$winhttp = Join-Path $root 'winhttp.dll'
+$bepInEx = Join-Path $gameRoot 'BepInEx'
+$winhttp = Join-Path $gameRoot 'winhttp.dll'
 if (-not (Test-Path $bepInEx) -or -not (Test-Path $winhttp)) {
     Write-Host 'Установка BepInEx...'
-    $zip = Join-Path $root 'third_party\BepInEx_win_x64_5.4.23.2.zip'
+    $zip = Join-Path $modRoot 'third_party\BepInEx_win_x64_5.4.23.2.zip'
     if (-not (Test-Path $zip)) {
         Fail 'Не найден архив BepInEx. Распакуйте архив мода полностью.'
     }
-    Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
+    Expand-Archive -LiteralPath $zip -DestinationPath $gameRoot -Force
 } else {
     Write-Host 'BepInEx уже установлен.'
 }
 
-$pluginDir = Join-Path $root 'BepInEx\plugins\ImmortalityRussianVoice'
+$pluginDir = Join-Path $gameRoot 'BepInEx\plugins\ImmortalityRussianVoice'
 $voiceDir = Join-Path $pluginDir 'voice'
 New-Item -ItemType Directory -Force -Path $pluginDir | Out-Null
 New-Item -ItemType Directory -Force -Path $voiceDir | Out-Null
 
 Write-Host 'Установка плагина озвучки...'
-Copy-Item -LiteralPath (Join-Path $root 'plugin\ImmortalityRussianVoice.dll') -Destination $pluginDir -Force
+Copy-Item -LiteralPath (Join-Path $modRoot 'plugin\ImmortalityRussianVoice.dll') -Destination $pluginDir -Force
 
 Write-Host 'Распаковка голосовых файлов...'
-$voiceZips = Get-ChildItem -LiteralPath (Join-Path $root 'voice') -Filter '*.zip' -ErrorAction SilentlyContinue
+$voiceZips = Get-ChildItem -LiteralPath (Join-Path $modRoot 'voice') -Filter '*.zip' -ErrorAction SilentlyContinue
 if ($voiceZips) {
     foreach ($z in $voiceZips) {
         Expand-Archive -LiteralPath $z.FullName -DestinationPath $voiceDir -Force
